@@ -5,4 +5,6 @@ pluginManagement {
     }
 }
 
-rootProject.name = "atproto-oauth"
+rootProject.name = "atvole"
+
+include("atvole", "atvole-ktor")

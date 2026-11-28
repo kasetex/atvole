@@ -1,48 +1,100 @@
-# atproto-oauth-kt
+# atvole
 
-A small Kotlin client for [atproto OAuth](https://atproto.com/specs/oauth), for servers (Ktor client, JVM 21).
-It runs the whole flow server-side as a public client:
+Sign in with atproto (Bluesky, or any PDS) on a JVM server. atvole sits between your sign-in page and atproto oauth:
+someone types their handle, comes back from their server, and you get who they are, a verified DID and handle.
+Never tokens: atvole is for apps that only need to know who someone is.
 
-- resolves a handle (DNS `_atproto` TXT, then `/.well-known/atproto-did`) → DID (`did:plc` via plc.directory,
-  `did:web`) → PDS, checking the handle both ways
-- finds the authorization server (`/.well-known/oauth-protected-resource` → `/.well-known/oauth-authorization-server`)
-  and checks its metadata (issuer, PAR, ES256 DPoP, atproto scope, client metadata documents)
-- pushed authorization request with PKCE (S256) and DPoP (ES256), retrying on `use_dpop_nonce`
-- on callback: one-use state, `iss` check, code → tokens, and verification that `sub` is hosted by that same
-  authorization server (and is the handle's DID when the sign-in started from a handle)
-- refresh, and DPoP proofs (with `ath`) for calling the PDS yourself
-- fetches from user-chosen hosts are https-only, refuse private addresses, cap response size and never follow redirects
+- `atvole`: the flow, no web framework. Its only dependency is `kotlinx-serialization-json`. Http is
+  `java.net.http`, and ES256 / DPoP use the jdk's own crypto.
+- `atvole-ktor`: the sign-in routes for a Ktor server, ready to mount.
 
-## Use
+JVM 21, Kotlin 2.2. Package `cafe.kasey.atvole`.
+
+## What it does
+
+The whole oauth flow runs server-side, as a public client
+([atproto oauth spec](https://atproto.com/specs/oauth)):
+
+- **Input.** It takes a handle (`@` optional), a DID, or a server (`bsky.social`, `https://…`). A name that isn't a
+  handle is tried as a server.
+- **Resolution.** Handle → DID (DNS `_atproto` TXT, then `/.well-known/atproto-did`) → DID document (`did:plc` via
+  plc.directory, `did:web`) → PDS → authorization server. The server's metadata is checked: issuer, PAR, S256, ES256
+  DPoP, public clients, `iss` in responses, client metadata documents.
+- **Authorization request.** A pushed authorization request with PKCE (S256) and DPoP (ES256). When the server asks
+  for a nonce, it retries once.
+- **Callback checks.**
+  - the state works once and is tied to the browser that started (a cookie)
+  - `iss` must match
+  - only DPoP tokens with the `atproto` scope are accepted
+  - `sub` is re-resolved, and its own PDS must use the same authorization server
+  - `sub` must be the DID that was asked for
+  - the handle must point back at the DID
+- **Tokens.** They are revoked straight away and forgotten.
+- **Safety with hosts strangers choose.** Requests to handles, `did:web` hosts and PDSes are https only, to public
+  addresses only, with no redirects, short timeouts and a 1 MB cap.
+
+## Ktor
 
 ```kotlin
-val config = ClientConfig.web(
-    clientId = "https://example.com/oauth/client-metadata.json",
-    redirectUri = "https://example.com/oauth/callback",
-    clientName = "example",
+val signIn = Atvole(
+    ClientConfig.of(
+        publicUrl = "https://example.com",          // or http://127.0.0.1:8080 for local development
+        clientName = "example",
+        // paths default to /atvole/start, /atvole/callback and /atvole/client-metadata.json
+    ),
 )
-// or, for local development without a domain:
-// val config = ClientConfig.loopback("http://127.0.0.1:8080/oauth/callback")
 
-val oauth = AtprotoOAuthClient(config, InMemoryStateStore(), SafeFetch(defaultHttpClient()))
-
-// serve config.metadataJson() as application/json at the client id url
-
-// sign-in: send the person to this url
-val url = oauth.authorize("alice.bsky.social")     // a handle, a DID, or their server's https url
-
-// callback: pass the query parameters
-val (session, _) = oauth.callback(queryParameters)  // session.did is who signed in
+routing {
+    atvole(signIn, onFailed = { message -> respondRedirect("/?signin_error=${encode(message)}") }) { who ->
+        // who.did never changes; who.handle can. who.profile() fetches their bluesky name, bio and avatar.
+        startYourOwnSession(who.did)
+        respondRedirect("/")
+    }
+}
 ```
 
-`StateStore` holds each pending sign-in between the redirect and the callback; use your own (a database table) when
-you run more than one server process. `OAuthSession` holds the tokens and the private DPoP key: store it securely, or
-throw it away if you only needed to know who signed in.
+Your sign-in page then needs only a handle field:
+
+```html
+<form method="post" action="/atvole/start"><input name="handle"><button>continue</button></form>
+```
+
+For a page driven by a script, POST `{"handle": "…"}` as json to the same path. It answers `{"url": "…"}`, which you
+send the browser to, or `{"error": "…"}` with status 400.
+
+## Without Ktor
+
+```kotlin
+val start = signIn.start(handle)            // keep start.state with the browser (an http-only cookie), redirect to start.redirectUrl
+// …the browser comes back to the callback path…
+val who = signIn.finish(queryParams, stateFromCookie)   // throws AtvoleException with a message fit to show
+```
+
+Serve `config.metadataJson` as `application/json` at `config.metadataPath` (https apps only).
+
+## Running more than one server process
+
+Pending sign-ins wait in a `PendingStore` between `start` and `finish`. `InMemoryPendingStore` suits a single
+process. For more than one, implement `PendingStore` over a shared table; `PendingSignIn.toJson()` and `fromJson()`
+are there for that. A pending sign-in holds a one-time private key, so keep the table server-side.
+
+## Local development
+
+Use `publicUrl = "http://127.0.0.1:<port>"`. atvole then signs in as atproto's loopback client, with no metadata
+document. Open your app at 127.0.0.1, not `localhost`, so the callback lands on the same host as your cookies.
+
+## Testing your app
+
+Implement `SignInFlow`, the interface `Atvole` implements, with a fake. `SignedIn.of(did, handle)` makes the result.
 
 ## Develop
 
 ```sh
-./gradlew test
+./gradlew test                    # the flow runs end to end against a fake PDS and authorization server
+./gradlew publishToMavenLocal     # cafe.kasey:atvole and cafe.kasey:atvole-ktor 0.1.0
 ```
 
-The tests run the flow end to end against a fake PDS and authorization server (`FlowTest`).
+## Not yet
+
+Bluesky asks for consent at every sign-in for public clients; a confidential client (`private_key_jwt`) would avoid
+that. Keeping tokens to act on someone's PDS is out of scope for now.
