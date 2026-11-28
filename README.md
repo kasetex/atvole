@@ -1,5 +1,5 @@
 # atvole
-
+## **SLOP JVM ATPROTO OAUTH MIDDLELAYER FOR KASETEX'S PERSONAL PROJECT**
 Sign in with atproto (Bluesky, or any PDS) on a JVM server. atvole sits between your sign-in page and atproto oauth:
 someone types their handle, comes back from their server, and you get who they are, a verified DID and handle.
 Never tokens: atvole is for apps that only need to know who someone is.
