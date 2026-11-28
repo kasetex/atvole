@@ -31,6 +31,7 @@ class FakeNetwork {
     private var codeIssued: String? = null
     private val nonce = "nonce-1"
     val seenProofs = mutableListOf<String>()
+    val revoked = mutableListOf<String>()
 
     private fun json(body: String, status: HttpStatusCode = HttpStatusCode.OK, extra: Map<String, String> = emptyMap()) =
         Triple(status, body, extra)
@@ -55,13 +56,16 @@ class FakeNetwork {
             "plc.directory/$did" -> json(
                 """{"id":"$did","alsoKnownAs":["at://$handle"],"service":[{"id":"#atproto_pds","type":"AtprotoPersonalDataServer","serviceEndpoint":"https://pds.test"}]}""",
             )
+            "auth.test/oauth/revoke" -> { revoked += form(req)["token"]!!; json("{}") }
             "kasey.test/.well-known/atproto-did" -> Triple(HttpStatusCode.OK, did, emptyMap())
             "pds.test/.well-known/oauth-protected-resource" -> json("""{"resource":"https://pds.test","authorization_servers":["https://auth.test"]}""")
             "auth.test/.well-known/oauth-authorization-server" -> json(
                 """{"issuer":"https://auth.test","authorization_endpoint":"https://auth.test/oauth/authorize","token_endpoint":"https://auth.test/oauth/token",
                 "pushed_authorization_request_endpoint":"https://auth.test/oauth/par","require_pushed_authorization_requests":true,
                 "scopes_supported":["atproto","transition:generic"],"dpop_signing_alg_values_supported":["ES256"],
-                "authorization_response_iss_parameter_supported":true,"client_id_metadata_document_supported":true}""",
+                "authorization_response_iss_parameter_supported":true,"client_id_metadata_document_supported":true,
+                "code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none","private_key_jwt"],
+                "revocation_endpoint":"https://auth.test/oauth/revoke"}""",
             )
             "auth.test/oauth/par" -> {
                 if (!checkProof(req)) return json("""{"error":"use_dpop_nonce"}""", HttpStatusCode.BadRequest, mapOf("DPoP-Nonce" to nonce))
@@ -135,6 +139,20 @@ class FlowTest {
     }
 
     @Test
+    fun `a bare server name like an entryway is tried as a server`() = runBlocking {
+        val url = client.authorize("auth.test")
+        val (session, _) = client.callback(net.approve(stateOf(url)))
+        assertEquals(net.did, session.did)
+    }
+
+    @Test
+    fun `revoking throws both tokens away`() = runBlocking {
+        val (session, _) = client.callback(net.approve(stateOf(client.authorize("kasey.test"))))
+        client.revoke(session)
+        assertEquals(listOf("rt", "at"), net.revoked)
+    }
+
+    @Test
     fun `a state is used once`() = runBlocking {
         val state = stateOf(client.authorize("kasey.test"))
         val params = net.approve(state)
@@ -180,7 +198,7 @@ class FlowTest {
         assertTrue(""""dpop_bound_access_tokens":true""" in meta)
         assertTrue(""""redirect_uris":["https://app.example/oauth/callback"]""" in meta)
         val loop = ClientConfig.loopback("http://127.0.0.1:8080/callback")
-        assertEquals("http://localhost?redirect_uri=http%3A%2F%2F127.0.0.1%3A8080%2Fcallback&scope=atproto", loop.clientId)
+        assertEquals("http://localhost?redirect_uri=http%3A%2F%2F127.0.0.1%2Fcallback&scope=atproto", loop.clientId)
         assertFailsWith<IllegalArgumentException> { ClientConfig.web("https://a.example/m.json", "https://b.example/cb") }
         assertFailsWith<IllegalArgumentException> { ClientConfig.loopback("http://localhost:8080/cb") }
     }

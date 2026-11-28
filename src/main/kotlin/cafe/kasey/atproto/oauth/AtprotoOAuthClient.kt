@@ -50,8 +50,10 @@ public class ClientConfig private constructor(
             require(redirect.protocol.name == "http" && (redirect.host == "127.0.0.1" || redirect.host == "[::1]")) {
                 "a loopback redirect uri is http://127.0.0.1:<port>/…"
             }
+            // the server matches loopback redirects ignoring the port only when the declared one has none
+            val declared = URLBuilder(redirectUri).apply { port = 0 }.buildString()
             val id = URLBuilder("http://localhost").apply {
-                parameters.append("redirect_uri", redirectUri)
+                parameters.append("redirect_uri", declared)
                 parameters.append("scope", scope)
             }.buildString()
             return ClientConfig(id, redirectUri, scope, null, null)
@@ -95,7 +97,13 @@ public class AtprotoOAuthClient(
         val (metadata, expected, hint) = if (trimmed.startsWith("https://")) {
             Triple(serverMetadata(trimmed), null, null)
         } else {
-            val identity = resolver.resolveInput(trimmed)
+            val identity = try {
+                resolver.resolveInput(trimmed)
+            } catch (e: AtprotoOAuthException) {
+                // not a handle anyone answers for: maybe it's a server, like "bsky.social"
+                val host = IdentityResolver.normalizeHandle(trimmed) ?: throw e
+                return authorize("https://$host", appState)
+            }
             Triple(authorizationServerOf(identity.pds), identity.did, identity.handle ?: identity.did)
         }
         val pkce = Pkce.generate()
@@ -160,6 +168,17 @@ public class AtprotoOAuthClient(
         }
         if (tokens.sub != session.did) throw AtprotoOAuthException("the refreshed tokens are for someone else")
         return session(resolver.resolve(session.did), session.issuer, tokens, session.dpopKey)
+    }
+
+    /** Revokes [session]'s tokens, best effort (for when you only needed to know who signed in). */
+    public suspend fun revoke(session: OAuthSession) {
+        runCatching {
+            val endpoint = authorizationServer(session.issuer).revocationEndpoint ?: return
+            val dpop = Dpop.fromJwk(session.dpopKey)
+            listOfNotNull(session.refreshToken, session.accessToken).forEach { token ->
+                runCatching { postWithNonce(endpoint, dpop) { append("token", token); append("client_id", config.clientId) } }
+            }
+        }
     }
 
     private fun session(identity: ResolvedIdentity, issuer: String, tokens: TokenResponse, key: String) = OAuthSession(
@@ -227,6 +246,9 @@ public class AtprotoOAuthClient(
             "ES256" !in m.dpopAlgs -> throw AtprotoOAuthException("$issuer doesn't support ES256 DPoP")
             m.scopesSupported.isNotEmpty() && "atproto" !in m.scopesSupported -> throw AtprotoOAuthException("$issuer doesn't support atproto")
             !config.isLoopback && !m.clientIdMetadataDocumentSupported -> throw AtprotoOAuthException("$issuer doesn't support client metadata documents")
+            "S256" !in m.codeChallengeMethods -> throw AtprotoOAuthException("$issuer doesn't support S256 PKCE")
+            "none" !in m.tokenAuthMethods -> throw AtprotoOAuthException("$issuer doesn't accept public clients")
+            !m.issParameterSupported -> throw AtprotoOAuthException("$issuer doesn't send iss in its responses")
         }
         return m
     }

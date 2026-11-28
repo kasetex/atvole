@@ -32,6 +32,7 @@ public data class AuthorizationServerMetadata(
     @SerialName("authorization_response_iss_parameter_supported") val issParameterSupported: Boolean = false,
     @SerialName("client_id_metadata_document_supported") val clientIdMetadataDocumentSupported: Boolean = false,
     @SerialName("token_endpoint_auth_methods_supported") val tokenAuthMethods: List<String> = emptyList(),
+    @SerialName("code_challenge_methods_supported") val codeChallengeMethods: List<String> = emptyList(),
 )
 
 @Serializable
