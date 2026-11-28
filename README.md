@@ -10,6 +10,21 @@ Never tokens: atvole is for apps that only need to know who someone is.
 
 JVM 21, Kotlin 2.2. Package `cafe.kasey.atvole`.
 
+## Get it
+
+From [JitPack](https://jitpack.io/#kasetex/atvole):
+
+```kotlin
+repositories {
+    mavenCentral()
+    maven("https://jitpack.io") { content { includeGroupByRegex("com\\.github\\.kasetex.*") } }
+}
+
+dependencies {
+    implementation("com.github.kasetex.atvole:atvole-ktor:v0.1.0")   // or :atvole for the flow alone
+}
+```
+
 ## What it does
 
 The whole oauth flow runs server-side, as a public client
@@ -91,7 +106,7 @@ Implement `SignInFlow`, the interface `Atvole` implements, with a fake. `SignedI
 
 ```sh
 ./gradlew test                    # the flow runs end to end against a fake PDS and authorization server
-./gradlew publishToMavenLocal     # cafe.kasey:atvole and cafe.kasey:atvole-ktor 0.1.0
+./gradlew publishToMavenLocal     # cafe.kasey:atvole and cafe.kasey:atvole-ktor 0.1.0, for trying changes locally
 ```
 
 ## Not yet
