@@ -2,3 +2,5 @@ build/
 .gradle/
 .kotlin/
 */build/
+*.iml
+.idea/
